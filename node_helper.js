@@ -8,6 +8,7 @@
 
 // node_helper.js
 
+const { fetchData } = require("./api");
 const Log = require("logger"); // Importing a logger module for logging purposes
 const NodeHelper = require("node_helper"); // Importing the NodeHelper class to manage the module lifecycle
 const { fetchDriverProfile } = require("./openF1Api"); // Import the openF1Data methods
@@ -40,6 +41,12 @@ module.exports = NodeHelper.create({
   },
 
   async fetchApiData() {
+    const year = new Date().getFullYear();
+    if (this.season !== year) {
+      this.season = year;
+      this.racingHubSeasonDriversData = null;
+      this.cachedProfiles = {};
+    }
     await this.loadRacinghubSeasonDrivers(); // for resilience
     // Array to hold all the fetch requests
     const requests = [];
@@ -53,8 +60,14 @@ module.exports = NodeHelper.create({
     }
 
     // Fetch the schedule if needed
-    if (this.config.showSchedule) {
+    if (this.config.showSchedule || this.config.hideDuringWinterBreak) {
       requests.push(this.fetchScheduleData(this.season)); // Fetch the schedule data
+    }
+
+    if (this.config.hideDuringWinterBreak && new Date().getMonth() >= 10 &&
+        (!this.nextCalendarCheck || Date.now() >= this.nextCalendarCheck)) {
+      this.nextCalendarCheck = Date.now() + 86400000;
+      requests.push(this.fetchScheduleData(this.season + 1));
     }
 
     // Wait for all requests to complete
@@ -83,14 +96,43 @@ module.exports = NodeHelper.create({
     try {
       const scheduleData = await fetchSchedule(season); // Call Jolpi API for schedule
       if (scheduleData) {
-        this.sendSocketNotification("SCHEDULE", scheduleData); // Send the schedule data to the frontend
+        if (season === this.season && this.config.showSchedule) {
+          this.sendSocketNotification("SCHEDULE", scheduleData);
+        }
+        if (this.config.hideDuringWinterBreak && scheduleData.length) {
+          await this.publishSeasonWindow(season, scheduleData);
+        }
       } else {
-        this.handleError("SCHEDULE_ERROR", "Failed to fetch schedule");
+        if (season === this.season && this.config.showSchedule) this.handleError("SCHEDULE_ERROR", "Failed to fetch schedule");
       }
     } catch (error) {
       this.handleError("SCHEDULE_ERROR", error);
     }
   },
+  async publishSeasonWindow(year, schedule) {
+    const races = schedule.filter(r => Number(r.season) === year && /^\d{4}-\d{2}-\d{2}$/.test(r.date))
+      .sort((a, b) => Number(a.round) - Number(b.round));
+    if (!races.length || Number(races[0].round) !== 1) return;
+    const last = races[races.length - 1];
+    const start = Date.parse(last.date + "T" + (last.time || "00:00:00Z"));
+    const key = year + ":" + last.date;
+    this.finaleTimes = this.finaleTimes || {};
+    if (Date.now() >= start && !this.finaleTimes[key]) {
+      const { data: sessions } = await fetchData("https://api.openf1.org/v1/sessions?session_name=Race&year=" + year);
+      const race = Array.isArray(sessions) && sessions.find(s => s.date_start.slice(0, 10) === last.date);
+      if (race) {
+        const { data: flags } = await fetchData("https://api.openf1.org/v1/race_control?session_key=" + race.session_key + "&flag=CHEQUERED");
+        if (Array.isArray(flags)) {
+          const times = flags.map(f => Date.parse(f.date)).filter(t => t >= Date.parse(race.date_start) && t <= Date.now());
+          if (times.length) this.finaleTimes[key] = Math.min(...times);
+        }
+      }
+    }
+    this.sendSocketNotification("SEASON_WINDOW", {
+      year, first: races[0].date, last: last.date, finish: this.finaleTimes[key] || null
+    });
+  },
+
   // fetch driver profile data from open F1 api and racinghub hub api
   async fetchDriverProfile(driverStanding) {
     const driverId_F1 = driverStanding.Driver.permanentNumber;

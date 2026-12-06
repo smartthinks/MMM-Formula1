@@ -9,6 +9,18 @@ This version combines standing and schedule in one module. Various options enabl
 [![Code Climate](https://codeclimate.com/github/ianperrin/MMM-Formula1/badges/gpa.svg)](https://codeclimate.com/github/ianperrin/MMM-Formula1)
 [![Known Vulnerabilities](https://snyk.io/test/github/ianperrin/MMM-Formula1/badge.svg)](https://snyk.io/test/github/ianperrin/MMM-Formula1)
 
+## Automatic winter break
+
+This fork hides the module between Formula 1 seasons. These defaults can be changed in the module's `config` block in `config/config.js`.
+
+```js
+hideDuringWinterBreak: true,
+daysBeforeSeasonStart: 14,
+hoursAfterSeasonEnd: 24,
+```
+
+The module returns at local midnight the configured number of calendar days before the first Grand Prix race day. After the final Grand Prix, it counts from the chequered flag recorded by OpenF1 and rounds the configured delay up to local midnight. A Sunday afternoon finish with the default delay keeps the module visible throughout Monday. It disappears at the start of Tuesday. If the finish time is unavailable, the module retries on subsequent calendar updates.
+
 ## Current update
 
 Currently testing the season 2026 changes, two new teams and a new track. Drew Madring, no sector info yet
@@ -50,7 +62,7 @@ cd ~/MagicMirror/modules
 Clone this repository:
 
 ```bash
-git clone https://github.com/ianperrin/MMM-Formula1
+git clone https://github.com/smartthinks/MMM-Formula1
 ```
 
 Install dependencies:

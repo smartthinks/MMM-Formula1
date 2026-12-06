@@ -9,6 +9,9 @@
 Module.register("MMM-Formula1", {
   // Default module configuration options.
   defaults: {
+    hideDuringWinterBreak: true,
+    daysBeforeSeasonStart: 14,
+    hoursAfterSeasonEnd: 24, // Hours after the final chequered flag, rounded up to local midnight
     showStanding: "MIX", // Default display type (MIX: drivers and constructors)
     loadDriverStandings: true, // Load driver standings data if required by showStanding config
     loadConstructorStandings: false, // Load constructor standings data if required by showStanding config
@@ -90,9 +93,76 @@ Module.register("MMM-Formula1", {
       }, this.config.screenRefreshInterval);
     }
   },
+  notificationReceived(notification) {
+    if (notification === "DOM_OBJECTS_CREATED" && this.config.hideDuringWinterBreak) {
+      this.seasonDomReady = true;
+      if (!this.seasonWindows) {
+        try {
+          this.seasonWindows = JSON.parse(localStorage.getItem("MMM-Formula1:seasons")) || {};
+        } catch {
+          this.seasonWindows = {};
+        }
+      }
+      this.updateSeasonVisibility();
+    }
+  },
+
+  updateSeasonVisibility() {
+    if (!this.seasonDomReady) return;
+    clearTimeout(this.seasonTimer);
+    const now = Date.now();
+    const days = Number(this.config.daysBeforeSeasonStart);
+    const lead = Number.isSafeInteger(days) && days >= 0 ? days : 14;
+    const hours = this.config.hoursAfterSeasonEnd;
+    const delayHours = Number.isFinite(hours) && hours >= 0 ? hours : this.defaults.hoursAfterSeasonEnd;
+    const windows = Object.values(this.seasonWindows);
+    if (!windows.length) return;
+    const events = [];
+    for (const season of windows) {
+      const opening = new Date(season.first + "T00:00:00");
+      opening.setDate(opening.getDate() - lead);
+      events.push({ time: opening.getTime(), visible: true });
+      if (season.finish) {
+        const cutoff = new Date(season.finish + delayHours * 60 * 60 * 1000);
+        if (cutoff.getHours() || cutoff.getMinutes() || cutoff.getSeconds() || cutoff.getMilliseconds()) {
+          cutoff.setHours(24, 0, 0, 0);
+        }
+        events.push({ time: cutoff.getTime(), visible: false });
+      }
+    }
+    events.sort((a, b) => a.time - b.time);
+    const active = events.filter(event => event.time <= now).pop();
+    const hidden = !(active && active.visible);
+    if (hidden !== this.winterHidden) {
+      const options = { lockString: this.identifier + "-winter" };
+      if (hidden) this.hide(0, options);
+      else if (this.winterHidden) this.show(0, options);
+      this.winterHidden = hidden;
+    }
+    const next = events.find(event => event.time > now);
+    this.seasonTimer = setTimeout(() => this.updateSeasonVisibility(),
+      Math.min(3600000, next ? next.time - now : 3600000));
+  },
+
   // Handle socket notifications (received from the MagicMirror server).
   socketNotificationReceived(notification, payload) {
     Log.info(`${this.name} received a notification: ${notification}`);
+
+    if (notification === "SEASON_WINDOW") {
+      if (!this.config.hideDuringWinterBreak) return;
+      if (!this.seasonWindows) {
+        try { this.seasonWindows = JSON.parse(localStorage.getItem("MMM-Formula1:seasons")); }
+        catch { /* Storage is optional. */ }
+      }
+      this.seasonWindows = this.seasonWindows || {};
+      const old = this.seasonWindows[payload.year];
+      if (!payload.finish && old && old.last === payload.last) payload.finish = old.finish;
+      this.seasonWindows[payload.year] = payload;
+      try { localStorage.setItem("MMM-Formula1:seasons", JSON.stringify(this.seasonWindows)); }
+      catch { /* In-memory data still works. */ }
+      this.updateSeasonVisibility();
+      return;
+    }
 
     // Data processors mapped to each notification type
     const dataProcessors = {
