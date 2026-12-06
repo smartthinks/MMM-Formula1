@@ -16,7 +16,10 @@ const createError = (type, message, statusCode = 500) => ({
 async function fetchData(url) {
   try {
     console.info(`MMM-Formula1, fetching: ${url}`);
-    const response = await fetch(url);
+    const options = url.startsWith("https://api.jolpi.ca/")
+      ? { headers: { "User-Agent": "MMM-Formula1/3.0.0 (+https://github.com/smartthinks/MMM-Formula1)" } }
+      : undefined;
+    const response = await fetch(url, options);
 
     // Check for non-OK response statuses
     if (!response.ok) {
