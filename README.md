@@ -21,6 +21,21 @@ hoursAfterSeasonEnd: 24,
 
 The module returns at local midnight the configured number of calendar days before the first Grand Prix race day. After the final Grand Prix, it counts from the chequered flag recorded by OpenF1 and rounds the configured delay up to local midnight. A Sunday afternoon finish with the default delay keeps the module visible throughout Monday. It disappears at the start of Tuesday. If the finish time is unavailable, the module retries on subsequent calendar updates.
 
+## Session-aware API polling
+
+Enabled by default, independently of the winter-break visibility settings:
+
+```js
+smartPollingEnabled: true,
+winterCalendarInterval: 62 * 60 * 60 * 1000,
+preWeekendHours: 48,
+sessionReloadInterval: 15 * 60 * 1000,
+```
+
+The module checks for an unpublished calendar every 62 hours. After the first practice start time is known, it waits until 48 hours before FP1 to refresh the calendar and standings once. During practice, qualifying, sprint qualifying, sprint and races, it checks at 15-minute intervals and once at the estimated session end. Between sessions and race weekends it uses cached data rather than polling. The next winter discovery starts after the final race. Calendar and standings are stored in `~/.cache/mmm-formula1/polling.json`. Set `smartPollingEnabled: false` to restore the previous fixed `reloadInterval` behaviour.
+
+Jolpica supplies session start times, not guaranteed finish times or live timing data. Estimated finish windows are 60 minutes for practice, qualifying and sprint, and 120 minutes for the Grand Prix; delays and late result publication may affect the final update. The existing actual finale chequered-flag logic remains in use for winter visibility. The schedule can change; it is refreshed before each race weekend. A missing first-practice start time keeps the discovery checks active.
+
 ## Current update
 
 Currently testing the season 2026 changes, two new teams and a new track. Drew Madring, no sector info yet
