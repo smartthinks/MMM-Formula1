@@ -9,6 +9,10 @@
 // node_helper.js
 
 const { fetchData } = require("./api");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { settings, calendarReady, planPolling, MAX_TIMER } = require("./session-polling");
 const Log = require("logger"); // Importing a logger module for logging purposes
 const NodeHelper = require("node_helper"); // Importing the NodeHelper class to manage the module lifecycle
 const { fetchDriverProfile } = require("./openF1Api"); // Import the openF1Data methods
@@ -21,6 +25,9 @@ module.exports = NodeHelper.create({
     this.config = {}; // Initialize an empty config object
     this.racingHubSeasonDriversData = null;
     this.cachedProfiles = {};
+    this.cacheFile = path.join(os.homedir(), ".cache", "mmm-formula1", "polling.json");
+    this.pollCache = this.readPollCache();
+    this.smartBusy = false;
   },
 
   socketNotificationReceived(notification, payload) {
@@ -31,13 +38,155 @@ module.exports = NodeHelper.create({
     }
 
     if (notification === "DRIVER_PROFILE") {
-      this.fetchDriverProfile(payload); // payload is the driver permanent number for this season
+      if (this.config.smartPollingEnabled === false || Date.now() <= (this.profileRefreshUntil || 0)) {
+        this.fetchDriverProfile(payload); // payload is the driver permanent number for this season
+      }
     }
   },
 
   restartPolling() {
     if (this.timerId) clearTimeout(this.timerId); // Clear any previous timeout
-    this.fetchApiData(); // Start fetching new data
+    if (this.config.smartPollingEnabled === false) this.fetchApiData();
+    else {
+      this.publishCached();
+      this.smartTick();
+    }
+  },
+
+  readPollCache() {
+    try {
+      const cache = JSON.parse(fs.readFileSync(this.cacheFile, "utf8"));
+      if (cache.version === 1 && cache.calendars && cache.progress && cache.standings && cache.windows) return cache;
+    } catch { /* A missing/corrupt cache is harmless. */ }
+    return { version: 1, calendars: {}, progress: {}, standings: {}, windows: {} };
+  },
+
+  savePollCache() {
+    try {
+      fs.mkdirSync(path.dirname(this.cacheFile), { recursive: true });
+      fs.writeFileSync(this.cacheFile + ".tmp", JSON.stringify(this.pollCache), { mode: 0o600 });
+      fs.renameSync(this.cacheFile + ".tmp", this.cacheFile);
+    } catch (error) {
+      Log.warn(`MMM-Formula1: unable to save polling cache: ${error.message}`);
+    }
+  },
+
+  publishCached() {
+    for (const window of Object.values(this.pollCache.windows)) {
+      this.sendSocketNotification("SEASON_WINDOW", window);
+    }
+    const year = new Date().getFullYear();
+    const races = this.pollCache.calendars[year];
+    if (this.config.showSchedule && races) this.sendSocketNotification("SCHEDULE", races);
+    for (const type of ["driver", "constructor"]) {
+      const key = type === "driver" ? "loadDriverStandings" : "loadConstructorStandings";
+      const standings = this.pollCache.standings[year + ":" + type];
+      if (this.config[key] && standings) this.sendSocketNotification(type.toUpperCase() + "STANDINGS", standings);
+    }
+  },
+
+  async discoverCalendar(year, progress, options) {
+    // Set the retry deadline before contacting the service, including on failure.
+    progress.nextCheck = Date.now() + options.discovery;
+    try {
+      const races = await fetchSchedule(year);
+      if (Array.isArray(races) && races.length) {
+        this.pollCache.calendars[year] = races;
+        if (this.config.showSchedule && year === new Date().getFullYear()) {
+          this.sendSocketNotification("SCHEDULE", races);
+        }
+        if (this.config.hideDuringWinterBreak) await this.publishSeasonWindow(year, races);
+      }
+    } catch (error) {
+      Log.warn(`MMM-Formula1: calendar ${year} unavailable: ${error.message}`);
+    }
+    this.savePollCache();
+  },
+
+  queueSmartTick(at, reason) {
+    clearTimeout(this.timerId);
+    const delay = Math.min(MAX_TIMER, Math.max(1000, at - Date.now()));
+    Log.info(`MMM-Formula1: next polling check ${new Date(Date.now() + delay).toISOString()} (${reason})`);
+    this.timerId = setTimeout(() => this.smartTick(), delay);
+  },
+
+  async smartTick() {
+    if (this.smartBusy) return;
+    this.smartBusy = true;
+    const options = settings(this.config);
+    try {
+      // Only examine the current/next season. Long waits are broken into harmless local timer wakes.
+      const current = new Date().getFullYear();
+      for (const year of [current, current + 1]) {
+        const progress = this.pollCache.progress[year] || (this.pollCache.progress[year] = { prepared: {} });
+        const now = Date.now();
+        let races = this.pollCache.calendars[year];
+        if (!calendarReady(races)) {
+          if (now >= (progress.nextCheck || 0)) {
+            await this.discoverCalendar(year, progress, options);
+            races = this.pollCache.calendars[year];
+          }
+          if (!calendarReady(races)) {
+            this.queueSmartTick(progress.nextCheck || Date.now() + options.discovery, "calendar discovery");
+            return;
+          }
+        }
+        const plan = planPolling(races, Date.now(), progress, options);
+        // No remaining sessions in this calendar: discover the following season.
+        if (!plan) {
+          // If the final chequered flag was not yet published, check on the next
+          // discovery cycle without resuming continuous standings polling.
+          if (this.config.hideDuringWinterBreak && !this.pollCache.windows[year]?.finish &&
+              now >= (progress.nextFinaleCheck || 0)) {
+            progress.nextFinaleCheck = now + options.discovery;
+            await this.publishSeasonWindow(year, races);
+            this.savePollCache();
+          }
+          continue;
+        }
+        if (plan.at > Date.now()) {
+          const finaleRetry = this.pollCache.progress[current]?.nextFinaleCheck;
+          const waitAt = this.config.hideDuringWinterBreak && !this.pollCache.windows[current]?.finish && finaleRetry > Date.now()
+            ? Math.min(plan.at, finaleRetry) : plan.at;
+          this.queueSmartTick(waitAt, plan.kind);
+          return;
+        }
+        if (plan.kind === "discover") {
+          await this.discoverCalendar(year, progress, options);
+        } else {
+          if (this.season !== year) {
+            this.season = year;
+            this.racingHubSeasonDriversData = null;
+            this.cachedProfiles = {};
+          }
+          if (plan.kind === "prepare") {
+            progress.prepared[plan.weekend] = true;
+            await this.discoverCalendar(year, progress, options);
+          }
+          progress.lastPollAt = Date.now();
+          this.profileRefreshUntil = Date.now() + 60000;
+          await Promise.allSettled([
+            ...(this.config.loadDriverStandings ? [this.fetchStandings("driver")] : []),
+            ...(this.config.loadConstructorStandings ? [this.fetchStandings("constructor")] : [])
+          ]);
+          // Preserve the existing winter visibility behaviour based on the actual finale flag.
+          if (this.config.hideDuringWinterBreak) {
+            const calendar = this.pollCache.calendars[year];
+            if (calendar) await this.publishSeasonWindow(year, calendar);
+          }
+          this.savePollCache();
+        }
+        // Recompute after the request so the next timer observes completed work.
+        this.queueSmartTick(Date.now() + 1000, "recalculate");
+        return;
+      }
+      this.queueSmartTick(Date.now() + options.discovery, "next season unknown");
+    } catch (error) {
+      Log.error(`MMM-Formula1: smart polling error: ${error.message}`);
+      this.queueSmartTick(Date.now() + options.discovery, "retry after error");
+    } finally {
+      this.smartBusy = false;
+    }
   },
 
   async fetchApiData() {
@@ -89,6 +238,7 @@ module.exports = NodeHelper.create({
       return;
     }
 
+    if (this.config.smartPollingEnabled !== false) this.pollCache.standings[this.season + ":" + type] = result;
     this.sendSocketNotification(`${type.toUpperCase()}STANDINGS`, result);
   },
   // fetch schedule from jolpi
@@ -117,6 +267,8 @@ module.exports = NodeHelper.create({
     const start = Date.parse(last.date + "T" + (last.time || "00:00:00Z"));
     const key = year + ":" + last.date;
     this.finaleTimes = this.finaleTimes || {};
+    const stored = this.pollCache?.windows?.[year];
+    if (stored?.last === last.date && stored.finish) this.finaleTimes[key] = stored.finish;
     if (Date.now() >= start && !this.finaleTimes[key]) {
       const { data: sessions } = await fetchData("https://api.openf1.org/v1/sessions?session_name=Race&year=" + year);
       const race = Array.isArray(sessions) && sessions.find(s => s.date_start.slice(0, 10) === last.date);
@@ -128,9 +280,9 @@ module.exports = NodeHelper.create({
         }
       }
     }
-    this.sendSocketNotification("SEASON_WINDOW", {
-      year, first: races[0].date, last: last.date, finish: this.finaleTimes[key] || null
-    });
+    const window = { year, first: races[0].date, last: last.date, finish: this.finaleTimes[key] || null };
+    if (this.pollCache) this.pollCache.windows[year] = window;
+    this.sendSocketNotification("SEASON_WINDOW", window);
   },
 
   // fetch driver profile data from open F1 api and racinghub hub api

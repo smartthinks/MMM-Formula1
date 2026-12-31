@@ -19,6 +19,10 @@ Module.register("MMM-Formula1", {
     showSchedule: true, // Show the race schedule
     fade: false, // Apply fade effect in standings list
     fadePoint: 0.3, // Fade effect starts at this point in the standings list
+    smartPollingEnabled: true, // Use the F1 session calendar instead of continuous polling
+    winterCalendarInterval: 62 * 60 * 60 * 1000,
+    preWeekendHours: 48,
+    sessionReloadInterval: 15 * 60 * 1000,
     reloadInterval: 30 * 60 * 1000, // Interval to reload data (30 minutes)
     screenRefreshInterval: 30 * 1000, // Interval to refresh the screen (30 seconds)
     animationSpeed: 2.5 * 1000, // Animation speed (2.5 seconds)
