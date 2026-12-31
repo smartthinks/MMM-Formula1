@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## 3.1.0 (2026-12-31)
+
+### Added
+
+- Session-aware API polling: calendar discovery every 62 hours until the first practice is known, preparation 48 hours before FP1, and 15-minute polling during sessions.
+- Cache calendars and standings locally; avoid recurring requests between sessions and race weekends.
+- Keep winter-break visibility settings independent, with an opt-out to restore fixed polling.
+
 ## [3.0.0](https://github.com/73cirdan/MMM-Formula1/compare/v3.0.0...v2.1.0) (2026-04-04)
 
 ### Fixed
